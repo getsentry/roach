@@ -1,4 +1,22 @@
 # Changelog
+## 0.4.0
+
+### Breaking Changes 🛠
+
+- (service) Require the token for every run by @dcramer with @sentry-junior in [#70](https://github.com/getsentry/roach/pull/70)
+
+### New Features ✨
+
+- (service) Keep the recordings of failed tests by @dcramer with @sentry-junior in [#78](https://github.com/getsentry/roach/pull/78)
+
+### Bug Fixes 🐛
+
+- (deploy) Run the service on a dedicated-core VM by @sentry-junior in [#74](https://github.com/getsentry/roach/pull/74)
+
+### Internal Changes 🔧
+
+- (release) Move to Craft auto versioning by @BYK with @sentry-junior in [#66](https://github.com/getsentry/roach/pull/66)
+
 ## 0.3.0
 
 ### New Features ✨
