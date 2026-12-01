@@ -266,11 +266,10 @@ export async function controlRecorder(
       return true;
     }
     case "POST /session/end": {
-      const { name, passed } = await readJson<{
-        name?: unknown;
-        passed?: unknown;
-      }>(incoming);
-      const missed = await recorder.endSession(String(name), passed === true);
+      // Clients before 0.4.0 also send `passed`. The service writes each
+      // recording at once, so it does not use it.
+      const { name } = await readJson<{ name?: unknown }>(incoming);
+      const missed = recorder.endSession(String(name));
       sendJson(outgoing, 200, { missed });
       return true;
     }

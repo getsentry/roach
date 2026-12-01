@@ -90,8 +90,6 @@ export interface RecordingStats {
   misses: RecordingMiss[];
   /** Recordings that the proxy wrote and that were new or changed. */
   written: number;
-  /** New recordings that the proxy dropped, because their session failed. */
-  discarded: number;
   /**
    * Requests that matched no rule, by origin. They went live and were not
    * recorded. Use this to find traffic that a rule misses.

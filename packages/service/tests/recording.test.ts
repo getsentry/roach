@@ -110,10 +110,10 @@ async function sendThrough(url: string, body: unknown): Promise<void> {
 }
 
 /** Send the requests of one test session, then end it. */
-async function session(running: RemoteRoach, bodies: unknown[], passed = true) {
+async function session(running: RemoteRoach, bodies: unknown[]) {
   const opened = await running.startSession("test");
   const responses = await send(bodies);
-  const { missed } = await opened.end(passed);
+  const { missed } = await opened.end();
   return Object.assign(responses, { missed });
 }
 
@@ -224,7 +224,6 @@ describe("recording", () => {
         },
       ],
       written: 2,
-      discarded: 0,
       passthrough: {},
       refused: {},
     });
@@ -390,14 +389,19 @@ describe("recording", () => {
     ]);
   });
 
-  it("keeps a request sample for each place of a repeated request", async () => {
-    // The same request at two places of a test has one recording. Each
-    // place still gets its sample, so a later change at either place shows.
+  it("replays a repeated request of a test from its first response", async () => {
+    // The first response is written at once, so the same request later in
+    // the test replays it. Only the live place gets a sample.
     const recording = await start("auto");
-    await session(recording, [{ model: "same" }, { model: "same" }]);
+    const sources = await session(recording, [
+      { model: "same" },
+      { model: "same" },
+    ]);
+    expect(sources.map(({ source }) => source)).toEqual(["live", "replayed"]);
+    expect(liveRequests).toBe(1);
     await recording.close();
     const samples = path.join(directory, TENANT, "_requests", "model");
-    expect(await readdir(samples)).toHaveLength(2);
+    expect(await readdir(samples)).toHaveLength(1);
     expect(await files()).toHaveLength(1);
 
     const running = await start("replay");
@@ -520,7 +524,26 @@ describe("recording", () => {
     );
   });
 
-  it("writes a request that ends after its passed session", async () => {
+  it("replays the requests of a failed test", async () => {
+    // The result of a test never changes what the proxy keeps: a failed
+    // test paid for its live requests too. Clients before 0.4.0 send
+    // `passed: false` for a failed test.
+    const running = await start("auto");
+    await running.startSession("test");
+    await send([{ model: "m" }]);
+    const ended = await fetch(`${running.controlUrl}/session/end`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${running.token}` },
+      body: JSON.stringify({ name: "test", passed: false }),
+    });
+    expect(ended.status).toBe(200);
+
+    const [replayed] = await session(running, [{ model: "m" }]);
+    expect(replayed!.source).toBe("replayed");
+    expect(liveRequests).toBe(1);
+  });
+
+  it("writes a request that ends after its session", async () => {
     const running = await start("auto");
     let open!: () => void;
     upstreamGate = new Promise((resolve) => (open = resolve));
@@ -530,7 +553,7 @@ describe("recording", () => {
     // The upstream server changes `liveRequests`, not this loop.
     // oxlint-disable-next-line no-unmodified-loop-condition
     while (liveRequests === 0) await new Promise((r) => setTimeout(r, 5));
-    await opened.end(true);
+    await opened.end();
     open();
     await pending;
 
@@ -541,17 +564,17 @@ describe("recording", () => {
 
   it("keeps concurrent sessions of one run apart by their proxy URLs", async () => {
     const running = await start("auto");
-    const failing = await running.startSession("fails");
-    const passing = await running.startSession("passes");
+    const first = await running.startSession("first");
+    const second = await running.startSession("second");
     await Promise.all([
-      sendThrough(failing.url, { model: "dropped" }),
-      sendThrough(passing.url, { model: "kept" }),
+      sendThrough(first.url, { model: "a" }),
+      sendThrough(second.url, { model: "b" }),
     ]);
     // With two open sessions, the run URL names no session, so the request
-    // is outside both and is written at once.
+    // is outside both.
     await send([{ model: "outside" }]);
-    await failing.end(false);
-    await passing.end(true);
+    await first.end();
+    await second.end();
 
     const recorded = await Promise.all(
       (await files()).map(async (file) => {
@@ -562,12 +585,9 @@ describe("recording", () => {
         return (JSON.parse(text) as { session?: string }).session ?? null;
       }),
     );
-    expect(recorded).toHaveLength(2);
-    expect(recorded).toEqual(expect.arrayContaining([null, "passes"]));
-    await expect(running.stats()).resolves.toMatchObject({
-      written: 2,
-      discarded: 1,
-    });
+    expect(recorded).toHaveLength(3);
+    expect(recorded).toEqual(expect.arrayContaining([null, "first", "second"]));
+    await expect(running.stats()).resolves.toMatchObject({ written: 3 });
   });
 
   it("keeps the keys of a rule when its url becomes a list", async () => {

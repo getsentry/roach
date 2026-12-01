@@ -28,11 +28,10 @@ export interface RecordingSession {
    */
   url: string;
   /**
-   * End the session. A passed session writes its new recordings, and a
-   * failed one drops them. `missed` counts the requests of the session that
+   * End the session. `missed` counts the requests of the session that
    * `replay` mode failed. A test with a miss must fail.
    */
-  end(passed: boolean): Promise<{ missed: number }>;
+  end(): Promise<{ missed: number }>;
 }
 
 /** The control API of a run. */
@@ -135,11 +134,8 @@ export function connectRoach({
       }
       return {
         url,
-        end: (passed) =>
-          callControl(controlUrl, token, "POST", "session/end", {
-            name,
-            passed,
-          }),
+        end: () =>
+          callControl(controlUrl, token, "POST", "session/end", { name }),
       };
     },
     stats: () => callControl(controlUrl, token, "GET", "stats"),

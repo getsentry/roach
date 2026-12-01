@@ -5,8 +5,8 @@
  * It opens one session for each test of the run that `vitest.ts` started.
  * Requests of the test go through the proxy URL of its session, so tests
  * in other workers record at the same time. Its child processes get that
- * URL too. A passed test writes its new recordings, and a failed test
- * drops them. A test with a request that `replay` mode failed fails.
+ * URL too. The proxy writes each new recording at once, whatever the result
+ * of the test. A test with a request that `replay` mode failed fails.
  *
  * The tests of one file share one process, so they must run one at a
  * time. Do not use `test.concurrent` with Roach.
@@ -46,10 +46,10 @@ function useRun(run: NonNullable<ProvidedContext["roach"]>): void {
       HTTPS_PROXY: session.url,
       NO_PROXY: run.noProxy,
     });
-    onTestFinished(async ({ task: finished }) => {
+    onTestFinished(async () => {
       restoreProxy();
       restoreEnv();
-      const { missed } = await session.end(finished.result?.state === "pass");
+      const { missed } = await session.end();
       // `replay` mode failed these requests, so nothing went live. The test
       // must fail, also when it recovered from the error.
       if (missed > 0) {

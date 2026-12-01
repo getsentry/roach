@@ -87,7 +87,7 @@ let exitCode = 1;
 try {
   const session = await run.startSession(process.env.GITHUB_JOB ?? "command");
   exitCode = await runCommand(command, { ...jobEnv, ...run.env });
-  const { missed } = await session.end(exitCode === 0);
+  const { missed } = await session.end();
   if (missed > 0 && exitCode === 0) exitCode = 1;
 } finally {
   await writeRunReport(`Roach (${config.mode})`, await run.close());

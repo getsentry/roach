@@ -189,7 +189,6 @@ function runTotals(stats: RecordingStats, ms: number): Attributes {
       Object.values(stats.refused ?? {}).flatMap(Object.values),
     ),
     "roach.written": stats.written,
-    "roach.dropped": stats.discarded,
     "roach.run.duration_ms": ms,
   };
 }
@@ -308,7 +307,7 @@ export async function startRoachService(
     run.telemetry.span({ op: "roach.run.end" }, async () => {
       runs.delete(run.id);
       run.closed = true;
-      await run.recorder.close();
+      run.recorder.close();
       const stats = run.recorder.stats();
       run.telemetry.annotate(runTotals(stats, Date.now() - run.started));
       return stats;

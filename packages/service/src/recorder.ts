@@ -10,11 +10,9 @@
  * A session groups the requests of one test. Many sessions can be open at
  * once, such as one for each test worker. A request names its session in
  * its proxy URL (`service.ts`). A request that names no session
- * belongs to the open session when only one is open. The recorder keeps
- * the new recordings of a session in memory until the session ends. A passed
- * session writes them, and a failed session drops them, so a bad sample is
- * never replayed. A request that ends after its session ended follows the
- * result of that session. A request outside a session is written at once.
+ * belongs to the open session when only one is open. The recorder writes
+ * each new recording at once, whatever the result of its test. A failed
+ * test paid for its live calls too, and its next run replays them.
  *
  * With each new recording, the recorder writes the redacted text of its
  * request as a sample. The first miss of a session reads the sample of its
@@ -132,8 +130,6 @@ interface Session extends Places {
   /** The id in the proxy URL of the session. */
   id: string;
   name: string;
-  /** New recordings, by key. */
-  recorded: Map<string, NewRecording>;
   /** Requests that `replay` mode failed. */
   missed: number;
   /**
@@ -143,7 +139,9 @@ interface Session extends Places {
    */
   known: Map<string, string>;
   /** Set when the session ends. */
-  passed?: boolean;
+  ended: boolean;
+  /** The first failed write of the session. Its end fails with it. */
+  writeError?: unknown;
 }
 
 const MAX_MISSES = 500;
@@ -156,8 +154,8 @@ const OTHER_ORIGINS = "other origins";
 /** The `roach.origin` of a metric for an origin that is not in `allow`. */
 const METRIC_OTHER_ORIGIN = "other";
 /**
- * Ended sessions that a run keeps, so that late requests follow their
- * result. The oldest ones go first, so memory stays bounded.
+ * Ended sessions that a run keeps, so that late requests still name their
+ * session. The oldest ones go first, so memory stays bounded.
  */
 const MAX_ENDED_SESSIONS = 1000;
 /** Open sessions of a run, such as one for each test worker. */
@@ -201,10 +199,9 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
       throw new Error(`Roach rule name is not valid: ${rule.name}`);
     }
   }
-  /** Sessions by id. An ended session stays, so its late requests follow it. */
+  /** Sessions by id. An ended session stays, so its late requests name it. */
   const sessions = new Map<string, Session>();
-  const open = () =>
-    [...sessions.values()].filter((s) => s.passed === undefined);
+  const open = () => [...sessions.values()].filter((s) => !s.ended);
   const { telemetry } = config;
   const secrets = createSecrets(config.secrets ?? []);
   secrets.addRunSecrets(config.runSecrets ?? []);
@@ -265,12 +262,11 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
     ),
     misses: [],
     written: 0,
-    discarded: 0,
     passthrough: {},
     refused,
   };
   /** Count recordings by rule in `roach.recording.write`. */
-  const countRecordings = (keys: string[], result: "dropped" | "written") => {
+  const countRecordings = (keys: string[]) => {
     const byRule = new Map<string, number>();
     for (const key of keys) {
       const rule = key.slice(0, key.indexOf("/"));
@@ -279,14 +275,17 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
     for (const [rule, value] of byRule) {
       telemetry.count("roach.recording.write", value, {
         "roach.rule": rule,
-        "roach.result": result,
+        "roach.result": "written",
       });
     }
   };
   const write = async (recordings: Array<[string, NewRecording]>) => {
-    stats.written += await store.write(
+    // Await first: `stats.written += await …` reads the total before the
+    // write, so concurrent writes would lose counts.
+    const written = await store.write(
       recordings.map(([key, { recording }]) => [key, recording]),
     );
+    stats.written += written;
     // A sample only explains a later miss, so a failed write does not fail
     // the request or the session.
     await store
@@ -294,33 +293,21 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
       .catch((error: unknown) => {
         reportInternal("Sample write", error, telemetry.capture(error));
       });
-    countRecordings(
-      recordings.map(([key]) => key),
-      "written",
-    );
+    countRecordings(recordings.map(([key]) => key));
   };
-  const drop = (keys: string[]) => {
-    stats.discarded += keys.length;
-    countRecordings(keys, "dropped");
-  };
-
+  /**
+   * Write the recording of a live response. In an open session, a failed
+   * write does not fail the response, which the run paid for. The end of
+   * the session fails with the error instead.
+   */
   const record = async (
     owner: Session | undefined,
-    key: string,
-    recording: NewRecording,
+    recording: [string, NewRecording],
   ) => {
-    if (owner && owner.passed === undefined) {
-      // The last response wins, but each place keeps its sample.
-      const earlier = owner.recorded.get(key)?.samples ?? [];
-      owner.recorded.set(key, {
-        ...recording,
-        samples: [...earlier, ...recording.samples],
-      });
-    } else if (owner?.passed === false) {
-      drop([key]);
-    } else {
-      await write([[key, recording]]);
-    }
+    if (!owner || owner.ended) return write([recording]);
+    await write([recording]).catch((error: unknown) => {
+      owner.writeError ??= error;
+    });
   };
 
   /** Requests outside a session. */
@@ -379,13 +366,9 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
   };
 
   /** End a session. Returns its requests that `replay` mode failed. */
-  const finish = async (ended: Session, passed: boolean): Promise<number> => {
-    ended.passed = passed;
-    const recorded = [...ended.recorded];
-    ended.recorded.clear();
+  const finish = (ended: Session): number => {
+    ended.ended = true;
     ended.known.clear();
-    if (passed) await write(recorded);
-    else drop(recorded.map(([key]) => key));
     return ended.missed;
   };
 
@@ -615,15 +598,18 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
             `[roach] The ${rule.name} request sample has no text, because a credential field could not be redacted: ${key}\n`,
           );
         }
-        await record(owner, key, {
-          recording: stored,
-          samples: [
-            [
-              sample,
-              text === undefined ? withheldSample(key) : toSample(key, text),
+        await record(owner, [
+          key,
+          {
+            recording: stored,
+            samples: [
+              [
+                sample,
+                text === undefined ? withheldSample(key) : toSample(key, text),
+              ],
             ],
-          ],
-        });
+          },
+        ]);
       }
       const response = fromRecording(recording, keyed.values);
       report("live", response);
@@ -637,21 +623,14 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
      */
     async startSession(name: string): Promise<string> {
       const same = open().find((other) => other.name === name);
-      if (same) {
-        process.stderr.write(
-          `[roach] Session "${name}" did not end, so its new recordings were dropped\n`,
-        );
-        await finish(same, false);
-      }
+      if (same) finish(same);
       if (open().length >= MAX_OPEN_SESSIONS) {
         throw httpError(
           429,
           `A run can have ${MAX_OPEN_SESSIONS} open sessions`,
         );
       }
-      const ended = [...sessions.values()].filter(
-        (other) => other.passed !== undefined,
-      );
+      const ended = [...sessions.values()].filter((other) => other.ended);
       const extra = ended.length - MAX_ENDED_SESSIONS + 1;
       for (const old of ended.slice(0, Math.max(0, extra))) {
         sessions.delete(old.id);
@@ -660,7 +639,7 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
       sessions.set(id, {
         id,
         name,
-        recorded: new Map(),
+        ended: false,
         missed: 0,
         known: new Map(),
         sent: new Map(),
@@ -672,23 +651,25 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
     /**
      * End the open session `name`. Returns its requests that `replay` mode
      * failed. Throws an error with HTTP status 409 when no open session has
-     * that name.
+     * that name, and the first failed write of the session when it had one.
      */
-    async endSession(name: string, passed: boolean): Promise<number> {
+    endSession(name: string): number {
       const ended = open().find((other) => other.name === name);
       if (!ended) {
         throw httpError(409, `Session "${name}" is not open`);
       }
-      return finish(ended, passed);
+      const missed = finish(ended);
+      if (ended.writeError !== undefined) throw ended.writeError;
+      return missed;
     },
 
     stats(): RecordingStats {
       return stats;
     },
 
-    /** Fail the open sessions. */
-    async close(): Promise<void> {
-      for (const session of open()) await finish(session, false);
+    /** End the open sessions. */
+    close(): void {
+      for (const session of open()) finish(session);
     },
   };
 }

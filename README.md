@@ -35,9 +35,9 @@ export default defineConfig({
 The global setup (`packages/roach/src/vitest.ts`) starts one run for the invocation and
 gives its proxy variables to the test workers. The setup file
 (`packages/roach/src/vitest-setup.ts`) opens one session for each test, so test files
-record in parallel workers at the same time. A passed test writes its new
-recordings. A failed test drops them. In `replay` mode, a test with a miss
-fails. At the end, the global setup writes the stats of the run to stdout
+record in parallel workers at the same time. The proxy writes each new
+recording at once, whatever the result of the test, so a failed test
+replays on the next run too. In `replay` mode, a test with a miss fails. At the end, the global setup writes the stats of the run to stdout
 and to the job summary. After you add Roach, do the check in
 [Find changing values](#find-changing-values).
 
@@ -104,7 +104,7 @@ spawn("vitest", { env: { ...process.env, ...run.env } });
 const session = await connectRoach({ controlUrl, token }).startSession(
   testName,
 );
-const { missed } = await session.end(passed);
+const { missed } = await session.end();
 // In `replay` mode, fail the test when `missed` is not 0.
 
 // At the end of the job.
@@ -380,12 +380,12 @@ it. See [Misses](#misses).
 
 - Many sessions can be open at once. A request belongs to the session of
   its proxy URL (`url` of the session). A request through the proxy URL of
-  the run belongs to the open session when only one is open. The proxy
-  keeps the new recordings of a session in memory. A passed session writes them, and a failed session
-  drops them, so a bad sample is never replayed.
-- A request belongs to the session that was open when it started. If it
-  ends after its session ended, it follows the result of that session.
-- A request outside a session is written at once.
+  the run belongs to the open session when only one is open.
+- The proxy writes each new recording at once, also in a session, and
+  whatever the result of its test. A failed test paid for its live
+  requests too. A later request of the test that is the same replays the
+  first response.
+- A request belongs to the session that was open when it started.
 - A 429 or 5xx response is never recorded. A replay does not write the
   file again.
 
@@ -502,7 +502,7 @@ shows it.
 ## Find changing values
 
 Do this check when you add Roach to a project. Do it again when a test
-that passed does not replay on the next run.
+does not replay on the next run.
 
 A value that changes on each run and that no pattern finds gives a new key
 on each run. In `auto` mode, that request goes live and records again on
@@ -511,7 +511,7 @@ The requests after it in the test also go live, because the live response
 is not the same as the recorded one. No error shows this. The tests pass.
 
 1. Run the suite two times with the token. On the second run, each test
-   that passed must replay all of its requests. Look at `live` in the stats
+   must replay all of its requests. Look at `live` in the stats
    of the second run. It must be 0, or near 0. In CI, also compare the
    time of each test. A test that replays takes about as long as its code
    without the network. [`TELEMETRY.md`](TELEMETRY.md) shows how to find
@@ -631,7 +631,7 @@ few values: `roach.tenant`, `roach.mode`, `roach.rule`, `roach.origin`,
 | ------------------------ | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `roach.request`          | counter           | 1 for each proxied request. `roach.result` is `replayed`, `live`, `missed`, `passthrough`, `refused`, or `aborted` (the client closed the request before its body came). A `passthrough`, `refused`, or `aborted` request has no `roach.rule`. A `refused` request has `roach.reason`, and `other` for an origin not in `allow`. |
 | `roach.request.duration` | distribution (ms) | The time to answer a request that a rule records, by `roach.result`.                                                                                                                                                                                                                                                             |
-| `roach.recording.write`  | counter           | Recordings by `roach.rule`. `roach.result` is `written` (the proxy sent them to the store) or `dropped` (their session failed).                                                                                                                                                                                                  |
+| `roach.recording.write`  | counter           | Recordings by `roach.rule`. `roach.result` is `written` (the proxy sent them to the store).                                                                                                                                                                                                                                      |
 
 Each proxied request is one trace. Each span has `roach.tenant`,
 `roach.mode`, `roach.run.id` (the `name` of the run, else its id), and the
@@ -662,12 +662,11 @@ Each proxied request is one trace. Each span has `roach.tenant`,
   - `roach.upstream`: the live request, with `roach.origin`,
     `http.request.method`, and `http.response.status_code`.
 - `roach.store.write`: a write of recordings, with `roach.recordings` and
-  `roach.written`. A session writes when it ends, so this span is usually
-  its own trace. A second span writes the request samples of the same
-  recordings.
+  `roach.written`. It is in the trace of the live request. A second span
+  writes the request sample of the same recording.
 - `roach.run.end`: the end of a run, with its totals: `roach.replayed`,
   `roach.live`, `roach.missed`, `roach.passthrough`, `roach.refused`,
-  `roach.written`, `roach.dropped`, and `roach.run.duration_ms`.
+  `roach.written`, and `roach.run.duration_ms`.
 
 An error event has the tags of the spans of its run. An error of the
 control API has no run tags.
@@ -684,7 +683,7 @@ headers to the requests that it sends. An error event has the message of
 the error, which can have a response body.
 
 [`TELEMETRY.md`](TELEMETRY.md) shows how to get the hit rate, the misses,
-the time that replays save, the dropped recordings, and the keys that
+the time that replays save, and the keys that
 change on each run.
 
 ### Limits
@@ -872,7 +871,8 @@ The calls of a run are under `/__roach/runs/<id>`. They need
   first. A run can have 64 open sessions. Another one gets HTTP 429. A
   service before 0.2.0 returns no URL. Then `client.ts` fails and tells
   you to deploy a newer service.
-- `POST /session/end` with `{"name": "...", "passed": true}`: end it.
+- `POST /session/end` with `{"name": "..."}`: end it. The service ignores
+  the `passed` field that clients before 0.4.0 send.
   Returns `{"missed": 0}`, the misses that `replay` mode failed. Returns
   HTTP 409 when the session is not open, and HTTP 500 when the store fails
   (see "Errors" in [Service](#service)).

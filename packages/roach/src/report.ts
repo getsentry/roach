@@ -34,7 +34,7 @@ export function describeRecordingStats(stats: RecordingStats): string {
           `${origin} ${count} (${REFUSAL_HINTS[reason as RefusalReason]})`,
       ),
   );
-  return `${rules}. ${stats.written} recordings new or changed, ${stats.discarded} dropped from failed sessions. Not recorded: ${passthrough}.${refused.length ? ` Refused: ${refused.join(", ")}.` : ""}`;
+  return `${rules}. ${stats.written} recordings new or changed. Not recorded: ${passthrough}.${refused.length ? ` Refused: ${refused.join(", ")}.` : ""}`;
 }
 
 /**

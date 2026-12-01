@@ -158,22 +158,27 @@ describe("vitest", () => {
     expect(recorded).toMatchObject({ code: 1 });
     expect(recorded.output).toContain("Roach (auto):");
     // Each test file runs in its own worker, at the same time. The failed
-    // tests dropped their recordings.
+    // tests keep their recordings too.
     await expect(recordedSessions()).resolves.toEqual([
+      "a.fixture.ts > fails",
       "a.fixture.ts > passes",
       "a.fixture.ts > passes",
+      "b.fixture.ts > fails",
       "b.fixture.ts > passes",
       "b.fixture.ts > passes",
     ]);
     expect(liveRequests).toHaveLength(6);
 
+    // The failed tests replay too, so they fail on their assertion only.
     const replayed = await runVitest({
       ROACH_TOKEN: TOKEN,
       ROACH_MODE: "replay",
+      FAIL: "1",
     });
-    expect(replayed).toMatchObject({ code: 0 });
+    expect(replayed).toMatchObject({ code: 1 });
     expect(replayed.output).toContain("Roach (replay):");
-    expect(replayed.output).toContain("model 4 replayed, 0 live");
+    expect(replayed.output).toContain("model 6 replayed, 0 live");
+    expect(replayed.output).not.toContain("had no recording");
     expect(liveRequests).toHaveLength(6);
   });
 

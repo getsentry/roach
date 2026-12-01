@@ -630,6 +630,17 @@ describe("deployed roach", () => {
         ),
       })),
     ).toEqual([
+      // The live response is written before the request is counted.
+      {
+        name: "roach.recording.write",
+        value: 1,
+        attributes: {
+          "roach.tenant": TENANT,
+          "roach.mode": "auto",
+          "roach.rule": "model",
+          "roach.result": "written",
+        },
+      },
       ...requestMetrics("auto", "live"),
       // The client picks an origin that is not in `allow`, so the metric
       // does not name it.
@@ -642,16 +653,6 @@ describe("deployed roach", () => {
           "roach.origin": "other",
           "roach.result": "refused",
           "roach.reason": "notAllowed",
-        },
-      },
-      {
-        name: "roach.recording.write",
-        value: 1,
-        attributes: {
-          "roach.tenant": TENANT,
-          "roach.mode": "auto",
-          "roach.rule": "model",
-          "roach.result": "written",
         },
       },
       ...requestMetrics("replay", "replayed"),
@@ -775,7 +776,6 @@ describe("deployed roach", () => {
       "roach.passthrough": 0,
       "roach.refused": 1,
       "roach.written": 1,
-      "roach.dropped": 0,
       "roach.run.duration_ms": expect.any(Number),
     });
     expect(span("roach.run.end", "miss-1")).toMatchObject({
