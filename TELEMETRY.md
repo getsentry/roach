@@ -139,8 +139,7 @@ sentry explore sentry/roach --dataset metrics --metric roach.request.duration \
   --agg p50 --period 24h -F roach.rule -F roach.result
 ```
 
-Recordings written and dropped. A high `dropped` count means that failed
-tests send the same live requests again on the next run.
+Recordings written, by rule.
 
 ```bash
 sentry explore sentry/roach --dataset metrics --metric roach.recording.write \
@@ -243,10 +242,6 @@ sentry explore sentry/roach --dataset spans --period 24h \
   -F 'sum(gen_ai.cost.total_tokens)' -F 'sum(gen_ai.usage.input_tokens)' \
   -F 'sum(gen_ai.usage.output_tokens)' -F 'count()'
 ```
-
-Money that failed tests wasted. A dropped recording was a paid live call,
-and the next run makes it again. Compare `roach.recording.write` with
-`roach.result:dropped` to the cost of `roach.result:live`.
 
 ## Limits
 

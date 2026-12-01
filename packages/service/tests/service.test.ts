@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { connect } from "node:net";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ProxyAgent, request } from "undici";
 import {
@@ -188,7 +188,7 @@ async function send(
 async function sendInSession(run: RemoteRoach, prompt: string) {
   const opened = await run.startSession("public test name");
   const response = await send(opened.url, { prompt });
-  await opened.end(true);
+  await opened.end();
   return response;
 }
 
@@ -295,26 +295,30 @@ describe("roach service", () => {
   it("keeps the sessions of concurrent runs apart", async () => {
     const first = await startRun("write-token", "auto");
     const second = await startRun("write-token", "auto");
-    const failing = await first.startSession("test");
-    const passing = await second.startSession("test");
+    const one = await first.startSession("test");
+    const other = await second.startSession("test");
 
     // Both sessions are open at once. Each request belongs to its own run.
     await send(first.url, { prompt: "from first" });
     await send(second.url, { prompt: "from second" });
-    await failing.end(false);
-    await passing.end(true);
+    await one.end();
+    await other.end();
 
-    expect(await recordings("acme/alpha")).toHaveLength(1);
-    const [file] = await recordings("acme/alpha");
-    const recording = JSON.parse(
-      await readFile(
-        path.join(directory, "acme/alpha", "model", file!),
-        "utf8",
-      ),
+    // Each run writes its own recording, whatever the result of its test.
+    const bodies = await Promise.all(
+      (await recordings("acme/alpha")).map(async (file) => {
+        const recording = JSON.parse(
+          await readFile(
+            path.join(directory, "acme/alpha", "model", file),
+            "utf8",
+          ),
+        );
+        expect(recording.session).toBe("test");
+        return JSON.parse(recording.response.body).n as number;
+      }),
     );
-    expect(recording.session).toBe("test");
-    expect(JSON.parse(recording.response.body).n).toBe(2);
-    expect((await first.stats()).discarded).toBe(1);
+    expect(bodies.toSorted((a, b) => a - b)).toEqual([1, 2]);
+    expect((await first.stats()).written).toBe(1);
     expect((await second.stats()).written).toBe(1);
   });
 
@@ -506,32 +510,16 @@ describe("roach service", () => {
   it("gives the client no text of an unexpected error", async () => {
     // A file where the store needs a directory makes each read and write
     // fail with an error that names the path.
-    const blocked = async () => {
-      await mkdir(path.join(directory, "acme/alpha"), { recursive: true });
-      await writeFile(path.join(directory, "acme/alpha/model"), "");
-    };
-    const unblocked = () => rm(path.join(directory, "acme/alpha/model"));
+    await mkdir(path.join(directory, "acme/alpha"), { recursive: true });
+    await writeFile(path.join(directory, "acme/alpha/model"), "");
 
     // A failed read.
-    await blocked();
     const reader = await startRun("write-token", "replay");
     const read = await send(reader.url, { prompt: "hi" });
     expect(read).toMatchObject({
       status: 502,
       body: "Roach error: internal error\n",
     });
-
-    // A failed write at the end of a session.
-    await unblocked();
-    const writer = await startRun("write-token", "auto");
-    const session = await writer.startSession("test");
-    expect(await send(session.url, { prompt: "hi" })).toMatchObject({
-      source: "live",
-    });
-    await blocked();
-    const ended = session.end(true);
-    await expect(ended).rejects.toThrow('HTTP 500: {"error":"internal error"}');
-    await expect(ended).rejects.not.toThrow(directory);
 
     // A failed live request.
     const closed = createServer();
@@ -556,9 +544,9 @@ describe("roach service", () => {
     expect(await failed.body.text()).toBe("Roach error: internal error\n");
 
     // An error that is the fault of the client keeps its message.
-    const notOpen = await fetch(`${writer.controlUrl}/session/end`, {
+    const notOpen = await fetch(`${reader.controlUrl}/session/end`, {
       method: "POST",
-      headers: { authorization: `Bearer ${writer.token}` },
+      headers: { authorization: `Bearer ${reader.token}` },
       body: JSON.stringify({ name: "not-a-session", passed: true }),
     });
     expect(notOpen.status).toBe(409);
@@ -769,7 +757,7 @@ describe("limits of the service", () => {
           (await send(opened.url, { prompt: `later ${n} y` })).status,
         ).toBe(status);
       }
-      await opened.end(true);
+      await opened.end();
       await expect(run.stats()).resolves.toBeDefined();
     }
     // Each recording has the key of its request without the long value.
