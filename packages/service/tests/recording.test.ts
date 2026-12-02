@@ -833,6 +833,51 @@ describe("recording", () => {
     );
   });
 
+  it("does not record a 200 response that reports a provider error", async () => {
+    // OpenRouter and Anthropic send HTTP 200 before an error during the
+    // response, so the error comes as an event of the stream.
+    const errors = [
+      `data: ${JSON.stringify({ error: { code: 500, message: "Internal error during token generation" }, choices: [{ index: 0, delta: { content: "" }, finish_reason: "error" }] })}\n\n`,
+      `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "overloaded_error" } })}\n\n`,
+      `data: ${JSON.stringify({ type: "response.failed", response: { status: "failed" } })}\n\n`,
+    ];
+    respond = () => errors[liveRequests - 1] ?? `data: ${liveRequests}\n\n`;
+    const running = await start("auto");
+    const sources = await session(running, [
+      { model: "m" },
+      { model: "m" },
+      { model: "m" },
+      { model: "m" },
+      { model: "m" },
+    ]);
+
+    expect(sources.map(({ source }) => source)).toEqual([
+      "live",
+      "live",
+      "live",
+      "live",
+      "replayed",
+    ]);
+    expect(sources[0]!.body).toBe(errors[0]);
+    await expect(files()).resolves.toHaveLength(1);
+  });
+
+  it("sends a request live when its recording reports a provider error", async () => {
+    const running = await start("auto");
+    await session(running, [{ model: "m" }]);
+    const [file] = await files();
+    const recordingPath = path.join(directory, TENANT, "model", file!);
+    const recording = JSON.parse(await readFile(recordingPath, "utf8"));
+    recording.response.body = `data: ${JSON.stringify({ error: { code: 502 } })}\n\n`;
+    await writeFile(recordingPath, JSON.stringify(recording));
+
+    const again = await session(running, [{ model: "m" }]);
+    const third = await session(running, [{ model: "m" }]);
+
+    expect([...again]).toEqual([{ body: "data: 2\n\n", source: "live" }]);
+    expect([...third]).toEqual([{ body: "data: 2\n\n", source: "replayed" }]);
+  });
+
   it("records again in record mode", async () => {
     const running = await start("record");
     await session(running, [{ model: "m" }]);

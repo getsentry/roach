@@ -386,8 +386,12 @@ it. See [Misses](#misses).
   requests too. A later request of the test that is the same replays the
   first response.
 - A request belongs to the session that was open when it started.
-- A 429 or 5xx response is never recorded. A replay does not write the
-  file again.
+- A 429 or 5xx response is never recorded. A 2xx response that reports a
+  provider error in its body is not recorded either: an error event of a
+  stream, or an `error` field of the JSON. A model API sends HTTP 200
+  before it starts a response, so an error during the response comes this
+  way. A recording that reports such an error is not replayed: the request
+  goes live. A replay does not write the file again.
 
 ## Changing values
 

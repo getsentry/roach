@@ -12,6 +12,9 @@
  * So a later request sends back the values of the recording run in its
  * thinking blocks, and `request-key.ts` must not fill placeholders from
  * them.
+ *
+ * A model API can report an error in the body of a 2xx response. The
+ * proxy finds it (`reportsError`), so that it does not record or replay it.
  */
 
 /** The text field of each delta type that the proxy merges. */
@@ -112,4 +115,48 @@ export function mapStreamEvents(
       isThinking(event) ? event : { text: change(event.text) },
     ),
   );
+}
+
+/** Whether one parsed body or event reports a provider error. */
+function isErrorData(data: Record<string, unknown>): boolean {
+  if (data.error) return true;
+  if (data.type === "error" || data.type === "response.failed") return true;
+  const choices = data.choices;
+  return (
+    Array.isArray(choices) &&
+    choices.some(
+      (choice: unknown) =>
+        !!choice &&
+        typeof choice === "object" &&
+        "error" in choice &&
+        !!choice.error,
+    )
+  );
+}
+
+/**
+ * Whether a 2xx text body reports a provider error. A model API sends HTTP
+ * 200 once it starts a response, so an error during the response comes in
+ * the body: an error event of a stream, or an `error` field of the JSON.
+ */
+export function reportsError(
+  body: string,
+  contentType: string | undefined,
+): boolean {
+  if (isEventStream(contentType)) {
+    return splitEvents(body).some(
+      (event) => event.data !== undefined && isErrorData(event.data),
+    );
+  }
+  try {
+    const data: unknown = JSON.parse(body);
+    return (
+      !!data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      isErrorData(data as Record<string, unknown>)
+    );
+  } catch {
+    return false;
+  }
 }
