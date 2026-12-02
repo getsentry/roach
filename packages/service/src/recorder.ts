@@ -41,6 +41,7 @@ import {
   utf8Text,
 } from "./recording-file.ts";
 import { createSecrets } from "./secrets.ts";
+import { reportsError } from "./streams.ts";
 import {
   recordingKey,
   RULE_NAME,
@@ -160,8 +161,16 @@ const METRIC_OTHER_ORIGIN = "other";
 const MAX_ENDED_SESSIONS = 1000;
 /** Open sessions of a run, such as one for each test worker. */
 const MAX_OPEN_SESSIONS = 64;
-/** Statuses that are never recorded, because they are temporary. */
-const isTemporaryStatus = (status: number) => status === 429 || status >= 500;
+/**
+ * Responses that are never recorded or replayed, because they are
+ * temporary: a 429 or 5xx, or a provider error in a 2xx body. A replay of
+ * one would fail the same request on every run, and also each retry of it.
+ */
+const isTemporary = ({ response }: Recording) =>
+  response.status === 429 ||
+  response.status >= 500 ||
+  (response.bodyEncoding === "utf8" &&
+    reportsError(response.body, response.headers["content-type"]));
 
 function matches(
   { match }: RecordingRule,
@@ -504,7 +513,7 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
 
       if (config.mode !== "record") {
         const recording = (await store.read(key)) as Recording | undefined;
-        if (recording) {
+        if (recording && !isTemporary(recording)) {
           counts.replayed += 1;
           const response = fromRecording(recording, keyed.values);
           report("replayed", response);
@@ -583,7 +592,7 @@ export function createRecorder(config: RecorderConfig, store: RecordingStore) {
           ),
         ),
       ) as Recording;
-      if (!isTemporaryStatus(recording.response.status)) {
+      if (!isTemporary(recording)) {
         let stored: Recording;
         try {
           stored = toStored(recording);
