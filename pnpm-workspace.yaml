@@ -9,7 +9,7 @@ catalog:
   "@types/node": ^24.19.1
   # Must be the same version as vitest.
   "@vitest/coverage-v8": ^5.1.0
-  typescript: ^7.0.2
+  typescript: ^7.1.2
   vitest: ^5.1.0
 # Install only versions that are at least one day old, so a bad release
 # has time to be pulled before it reaches us.
